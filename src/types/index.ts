@@ -60,3 +60,18 @@ export interface LoadingStateProps {
   loadingState: LoadingState;
   errorMessage?: string;
 }
+
+export type ToastType = 'success' | 'error' | 'warning' | 'info';
+
+export interface Toast {
+  id: string;
+  type: ToastType;
+  message: string;
+  duration?: number;
+}
+
+export interface AsyncState<T, E = Error> {
+  data: T | null;
+  loadingState: LoadingState;
+  error: E | null;
+}

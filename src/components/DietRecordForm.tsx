@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import type { DietRecord, FoodItem, MealType } from '../types';
 import { generateId, formatDate, getMealTypeName, getMealTypeIcon } from '../utils/helpers';
 import { mockFoodDatabase } from '../utils/mockData';
+import { useDebounceCallback, useThrottle } from '../hooks/useDebounce';
+import AntiDuplicateButton from './AntiDuplicateButton';
 import './DietRecordForm.css';
 
 interface DietRecordFormProps {
@@ -24,52 +26,99 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
   const [notes, setNotes] = useState<string>(editRecord?.notes || '');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [showFoodSelector, setShowFoodSelector] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  const filteredFoods = mockFoodDatabase.filter((food) =>
-    food.name.toLowerCase().includes(searchTerm.toLowerCase())
+  const { debounced: debouncedSearch } = useDebounceCallback((value: string) => {
+    setSearchTerm(value);
+  }, 200);
+
+  const handleSearchChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      debouncedSearch(e.target.value);
+    },
+    [debouncedSearch]
   );
 
-  const addFood = (baseFood: Omit<FoodItem, 'id' | 'amount'>) => {
+  const filteredFoods = useMemo(() => {
+    if (!searchTerm) return mockFoodDatabase;
+    const lowerSearch = searchTerm.toLowerCase();
+    return mockFoodDatabase.filter((food) =>
+      food.name.toLowerCase().includes(lowerSearch)
+    );
+  }, [searchTerm]);
+
+  const { throttled: throttledAddFood } = useThrottle((baseFood: Omit<FoodItem, 'id' | 'amount'>) => {
     const newFood: FoodItem = {
       id: generateId(),
       ...baseFood,
       amount: 1
     };
-    setSelectedFoods([...selectedFoods, newFood]);
+    setSelectedFoods((prev) => [...prev, newFood]);
     setShowFoodSelector(false);
     setSearchTerm('');
-  };
+  }, 300);
 
-  const removeFood = (foodId: string) => {
-    setSelectedFoods(selectedFoods.filter((f) => f.id !== foodId));
-  };
+  const addFood = useCallback(
+    (baseFood: Omit<FoodItem, 'id' | 'amount'>) => {
+      throttledAddFood(baseFood);
+    },
+    [throttledAddFood]
+  );
 
-  const updateFoodAmount = (foodId: string, amount: number) => {
-    setSelectedFoods(
-      selectedFoods.map((f) => (f.id === foodId ? { ...f, amount: Math.max(0.1, amount) } : f))
+  const removeFood = useCallback((foodId: string) => {
+    setSelectedFoods((prev) => prev.filter((f) => f.id !== foodId));
+  }, []);
+
+  const updateFoodAmount = useCallback((foodId: string, amount: number) => {
+    setSelectedFoods((prev) =>
+      prev.map((f) =>
+        f.id === foodId ? { ...f, amount: Math.max(0.1, Math.min(10, amount)) } : f
+      )
     );
-  };
+  }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (selectedFoods.length === 0) return;
+  const handleSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (selectedFoods.length === 0 || isSubmitting) return;
 
-    const now = new Date().toISOString();
-    const record: DietRecord = {
-      id: editRecord?.id || generateId(),
-      date: selectedDate,
-      mealType: selectedMealType,
-      foods: selectedFoods,
-      notes: notes || undefined,
-      createdAt: editRecord?.createdAt || now,
-      updatedAt: now
-    };
+      setIsSubmitting(true);
 
-    onAddRecord(record);
-    onClose();
-  };
+      try {
+        const now = new Date().toISOString();
+        const record: DietRecord = {
+          id: editRecord?.id || generateId(),
+          date: selectedDate,
+          mealType: selectedMealType,
+          foods: selectedFoods,
+          notes: notes || undefined,
+          createdAt: editRecord?.createdAt || now,
+          updatedAt: now
+        };
 
-  const calculateTotalNutrition = () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+
+        onAddRecord(record);
+        onClose();
+      } catch (error) {
+        console.error('Submit error:', error);
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [
+      selectedFoods,
+      isSubmitting,
+      editRecord,
+      selectedDate,
+      selectedMealType,
+      notes,
+      onAddRecord,
+      onClose
+    ]
+  );
+
+  const totalNutrition = useMemo(() => {
     return selectedFoods.reduce(
       (total, food) => ({
         calories: total.calories + food.calories * food.amount,
@@ -79,9 +128,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
       }),
       { calories: 0, protein: 0, carbs: 0, fat: 0 }
     );
-  };
-
-  const totalNutrition = calculateTotalNutrition();
+  }, [selectedFoods]);
 
   return (
     <div className="form-overlay" onClick={onClose}>
@@ -90,7 +137,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
           <h2 className="form-title">
             {editRecord ? '编辑饮食记录' : '添加饮食记录'}
           </h2>
-          <button type="button" className="close-button" onClick={onClose}>
+          <button type="button" className="close-button" onClick={onClose} disabled={isSubmitting}>
             ✕
           </button>
         </div>
@@ -104,6 +151,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
               onChange={(e) => setSelectedDate(e.target.value)}
               className="form-input"
               required
+              disabled={isSubmitting}
             />
           </div>
 
@@ -116,6 +164,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                   type="button"
                   className={`meal-type-button ${selectedMealType === meal.type ? 'selected' : ''}`}
                   onClick={() => setSelectedMealType(meal.type)}
+                  disabled={isSubmitting}
                 >
                   <span className="meal-icon">{meal.icon}</span>
                   <span className="meal-label">{meal.label}</span>
@@ -126,7 +175,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
 
           <div className="form-section">
             <label className="form-label">食物列表</label>
-            
+
             <div className="food-list">
               {selectedFoods.map((food) => (
                 <div key={food.id} className="food-item">
@@ -142,21 +191,27 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                         type="button"
                         className="amount-button"
                         onClick={() => updateFoodAmount(food.id, food.amount - 0.5)}
+                        disabled={isSubmitting || food.amount <= 0.5}
                       >
                         -
                       </button>
                       <input
                         type="number"
                         value={food.amount}
-                        onChange={(e) => updateFoodAmount(food.id, parseFloat(e.target.value) || 0.1)}
+                        onChange={(e) =>
+                          updateFoodAmount(food.id, parseFloat(e.target.value) || 0.1)
+                        }
                         step="0.5"
                         min="0.1"
+                        max="10"
                         className="amount-input"
+                        disabled={isSubmitting}
                       />
                       <button
                         type="button"
                         className="amount-button"
                         onClick={() => updateFoodAmount(food.id, food.amount + 0.5)}
+                        disabled={isSubmitting || food.amount >= 10}
                       >
                         +
                       </button>
@@ -166,6 +221,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                       type="button"
                       className="remove-button"
                       onClick={() => removeFood(food.id)}
+                      disabled={isSubmitting}
                     >
                       🗑️
                     </button>
@@ -180,9 +236,10 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                   type="text"
                   placeholder="搜索食物..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={handleSearchChange}
                   className="form-input"
                   autoFocus
+                  disabled={isSubmitting}
                 />
                 <div className="food-options">
                   {filteredFoods.map((food, index) => (
@@ -191,6 +248,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                       type="button"
                       className="food-option"
                       onClick={() => addFood(food)}
+                      disabled={isSubmitting}
                     >
                       <span className="food-option-name">{food.name}</span>
                       <span className="food-option-calories">{food.calories} 千卡</span>
@@ -204,6 +262,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                     setShowFoodSelector(false);
                     setSearchTerm('');
                   }}
+                  disabled={isSubmitting}
                 >
                   取消
                 </button>
@@ -213,6 +272,7 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
                 type="button"
                 className="add-food-button"
                 onClick={() => setShowFoodSelector(true)}
+                disabled={isSubmitting}
               >
                 + 添加食物
               </button>
@@ -251,20 +311,32 @@ const DietRecordForm: React.FC<DietRecordFormProps> = ({ onAddRecord, onClose, e
               placeholder="添加备注..."
               className="form-textarea"
               rows={3}
+              disabled={isSubmitting}
             />
           </div>
 
           <div className="form-actions">
-            <button type="button" className="cancel-button" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="submit"
-              className="submit-button"
-              disabled={selectedFoods.length === 0}
+            <AntiDuplicateButton
+              type="button"
+              onClick={onClose}
+              disabled={isSubmitting}
+              debounceTime={300}
+              className="cancel-button"
             >
-              {editRecord ? '保存修改' : '添加记录'}
-            </button>
+              取消
+            </AntiDuplicateButton>
+            <AntiDuplicateButton
+              type="submit"
+              onClick={handleSubmit}
+              disabled={selectedFoods.length === 0 || isSubmitting}
+              loadingText="保存中..."
+              showLoading={true}
+              debounceTime={500}
+              throttleTime={1000}
+              className="submit-button"
+            >
+              {isSubmitting ? '保存中...' : editRecord ? '保存修改' : '添加记录'}
+            </AntiDuplicateButton>
           </div>
         </form>
       </div>
